@@ -1,0 +1,12 @@
+#Ignore everything 
+/*
+
+#but not 
+!.gitignore
+
+#and not: 
+!data/
+!data/*
+!categorical_output_v2.Rmd
+!categorical_output_v2.html
+!emm.Rmd
