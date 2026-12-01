@@ -1,0 +1,1129 @@
+---
+title: "multivariate_plots_v1"
+author: "Audrey Thellman"
+date: "2026-08-06"
+output:
+  html_document:
+    knit: (function(input_file, encoding) {
+      out_name <- "lmm_results_v1.html";
+      rmarkdown::render(input_file, encoding = encoding, output_file = out_name) })
+editor_options: 
+  chunk_output_type: console
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r setup2, include=FALSE}
+library(readxl)
+library(janitor)
+library(dplyr)
+library(lme4)
+library(ggplot2)
+library(ggeffects)
+library(agricolae)
+library(parameters)
+
+
+
+## view the data 
+sheet_names <- gsub(" ", "_", excel_sheets("data/final fire dryad spreadsheets.xlsx"))
+
+alldata <- lapply(1:10, function(num) {
+  read_excel("data/final fire dryad spreadsheets.xlsx", sheet = num)
+})
+
+names(alldata) <- sheet_names
+ 
+uni_2009 <- alldata[["Stream_variables_Uni_9-23"]]
+uni_2013 <- alldata[['Stream_variables_Uni_13-23']] #cpom and algae and more inverts
+uni_2013$`Yrs burn debris` <- as.numeric(uni_2013$`Yrs burn debris`)
+uni_readme <- alldata['README_Stream_variablesUni_9-23']
+
+uni_2009$dataset <- 2009
+uni_2013$dataset <- 2013
+
+## data from bart difiore 
+
+## clean the data & add in burn categories 
+invert <- full_join(uni_2009, uni_2013) %>%
+  janitor::clean_names() %>% 
+  mutate(burn_cat = case_when(
+  burn_debris == 0 ~ "un", 
+  burn_debris == 1 ~ "bri", 
+  burn_debris == 2 ~ "brb", 
+  burn_debris == 3 ~ "bdf"
+)) 
+
+#rarefied_richness, biotic_index, thermal_index #missing eveness
+#collector_filterer, grazer, predator, shredder, collector_gatherer
+
+```
+# Model definitions 
+
+## define years since burned 
+```{r yrs since burned}
+invert.yrs <- 
+  invert %>% 
+  mutate(burn_cat = as.factor(burn_cat)) %>%
+  mutate(year_cat = ifelse(yrs_since_burned <= 1.1, "0.1-1.1", 
+                             ifelse(yrs_since_burned >1.1 & yrs_since_burned <= 8.9, "1.7-8.9", 
+                                    #what happened to 1.1 to 1.7 
+                                    ifelse(yrs_since_burned > 8.9, "10+", "undf"))),
+           year = as.factor(year), 
+           code = as.factor(code)) 
+
+#create a dataframw with no duplicates, note that most analyses are done by dataset 
+#this is if you want to use one dataset for both
+invert$dup_id <- 1:nrow(invert) 
+invert_dup <- invert %>% select(code, year, sitetime, specific_conductance, dup_id) %>% distinct(across(-dup_id), .keep_all = T) #153 site-years 
+
+invert_clean <- left_join(invert_dup %>% select(sitetime, dup_id), invert) %>% 
+  mutate(burn_cat = as.factor(burn_cat)) %>%
+  mutate(year_cat = ifelse(yrs_since_burned <= 1.1, "0.1-1.1", 
+                             ifelse(yrs_since_burned >1.1 & yrs_since_burned <= 8.9, "1.7-8.9", 
+                                    #what happened to 1.1 to 1.7 
+                                    ifelse(yrs_since_burned > 8.9, "10+", "undf"))),
+           year = as.factor(year), 
+           code = as.factor(code)) 
+
+```
+
+## get n 
+```{r n vlaues for each category, warning=F, message=F}
+
+#there is a unique site per year (e.g. no sites re-sampled per year)
+#if you include both datasets (2009 and 2013) there are duplicates 
+cli::cli_text("{.2013 No. of sites by category:}")
+invert.yrs %>%  filter(dataset == 2013) %>% group_by(year_cat, burn_cat) %>% summarise(n = length(code), .groups= 'drop_last') %>% tidyr::pivot_wider(names_from = burn_cat, values_from = n)
+cli::cli_text("{.2009 No. of sites by category:}")
+invert.yrs %>%  filter(dataset == 2009) %>% group_by(year_cat, burn_cat) %>% summarise(n = length(code)) %>% tidyr::pivot_wider(names_from = burn_cat, values_from = n)
+
+## try total #s dups removed 
+cli::cli_text("{.Combinded No. of unique sites by category:}")
+invert_clean %>% group_by(year_cat, burn_cat) %>% summarise(n = length(code)) %>% tidyr::pivot_wider(names_from = burn_cat, values_from = n)
+
+
+```
+
+## model parameters 
+```{r model params}
+#view the count data 
+response.vars <- c("avg_sed_depth", "pielous_j", "total_inverts","rarefied_richness", "biotic_index", "thermal_index", "collector_filterer", "grazer", "predator", "shredder", "collector_gatherer")
+
+dists <- lapply(1:11, function(i) {
+  ggplot(invert, aes(x = eval(as.name(response.vars[i])))) + 
+    geom_histogram(fill = "white", color = "black") + 
+    geom_density(color = "blue") + 
+    xlab(response.vars[i]) + facet_grid(~dataset) + theme_classic() + 
+    labs(title = response.vars[i])
+})
+
+library(gridExtra)
+#ggsave("response_var_dist.pdf", marrangeGrob(dists, nrow = 4, ncol = 1), width = 8.5, height = 11)
+
+#https://www.uniqcret.com/post/glm-link-family-guide
+#https://stats.oarc.ucla.edu/r/dae/mixed-effects-logistic-regression/
+
+predictor.vars <- c("avg_daily_discharge_for_water_year_m3_s", "preceding_yr_dry_duration")
+preds <- lapply(1:2, function(i) {
+  ggplot(invert, aes(x = eval(as.name(predictor.vars[i])))) + 
+    geom_histogram(fill = "white", color = "black") + 
+    geom_density(color = "blue") + 
+    xlab(predictor.vars[i]) + facet_grid(~dataset) + theme_classic() + 
+    labs(title = predictor.vars[i])
+})
+#ggsave("predictor_var_dist.pdf", marrangeGrob(preds, nrow = 4, ncol = 1), width = 8.5, height = 11)
+
+
+```
+
+## model scripts to generate plots 
+```{r interaction new}
+get_model_df <- function(response.var, dataset){
+  #get model df
+  m.response_vars <- response.var
+  m.predictor_vars <- c("burn_cat",
+                        "burn_debris",
+                        "avg_daily_discharge_for_water_year_m3_s", 
+                        "preceding_yr_dry_duration", 
+                        "yrs_since_burned", 
+                        "stream_inter_vs_per",
+                        "year_cat")
+  m.random_vars <- c("year", "code")
+  
+  #invert.yrs$dataset
+  
+  #get df for modelling
+  
+  invert_fil <- invert.yrs[invert.yrs$dataset == dataset,] %>%
+    select(all_of(m.response_vars),
+           all_of(m.predictor_vars),
+           all_of(m.random_vars)) 
+    
+  
+  logit <- function(p) {
+    return(log(p+1 / (1 - p+1)))}
+  
+  #recommend not transforming the data 
+  model_df <- invert_fil %>% mutate(
+           discharge.log = log(avg_daily_discharge_for_water_year_m3_s+1), #not sure if necessary 
+           drying.logit = logit(preceding_yr_dry_duration),
+           drying.log = log(preceding_yr_dry_duration+1), #right skew toward 0 
+           year_cat_numeric = case_when(yrs_since_burned <= 1.1 ~ 1, 
+                                        yrs_since_burned > 1.1 & yrs_since_burned <= 8.9 ~ 2, 
+                                        yrs_since_burned > 8.9 ~ 3))
+  #https://sscc.wisc.edu/sscc/pubs/MM/MM_Models.html
+  model_df$stream_inter_vs_per <-as.factor(model_df$stream_inter_vs_per) #0 is ref
+  model_df$burn_debris <-as.factor(model_df$burn_debris) #un is ref
+  model_df$year_cat_numeric <- relevel(as.factor(model_df$year_cat_numeric), ref = 3) #8+ years is reference 
+ # colnames(model_df)[which(colnames(model_df) == m.response_vars)] <- "response"
+  return(model_df)
+  
+}
+
+model_params <- function(response.var, dataset) {
+
+  #determine model params
+ print(ggplot(invert.yrs, aes(x = eval(as.name(response.var)))) + 
+      geom_histogram(fill = "white", color = "black") + 
+      geom_density(color = "blue") + 
+      xlab(response.var) + facet_grid(~dataset) + theme_classic() + 
+      labs(title = response.var))
+  
+  varmean <-var(invert.yrs[invert.yrs$dataset == dataset,][[response.var]],
+                na.rm = T)/mean(invert.yrs[invert.yrs$dataset == dataset,][[response.var]], 
+                                na.rm = T)
+  
+  print(paste0("The variance/mean is ", round(varmean, digits = 2)))
+
+}
+
+#full model 
+get_full_model <- function(response.var, dataset, family) {
+  
+  #response.var = "predator", dataset = 2009, family = poisson
+  # response.var = "predator"
+  # dataset = 2009
+  # family = "poisson"
+
+  #get model df 
+  model_df <- get_model_df(response.var = response.var, dataset = dataset)
+  #colnames(model_df)
+  m.response_vars <- response.var
+  
+  print("full model: burn cat different?")
+  
+  #removing scales 
+  
+  if(family == "gaussian"){ #replaced scale(yrs_since_burned) with year_cat_numeric
+    formula.string <- paste(m.response_vars, 
+                          "~ burn_debris*scale(discharge.log) +
+                          burn_debris*scale(drying.logit) + 
+                          burn_debris*scale(yrs_since_burned) + 
+                          (1|code) + (1|year)")
+    formula.mod <- as.formula(formula.string)
+    mod.full <- glmer(formula.mod, model_df, family = family)
+    print("gaussian model chosen")
+  }else{
+     formula.string <- paste(m.response_vars, 
+                          "~ burn_debris*scale(avg_daily_discharge_for_water_year_m3_s) +
+                          burn_debris*scale(preceding_yr_dry_duration) + 
+                          burn_debris*scale(yrs_since_burned) + 
+                          (1|code) + (1|year)")
+    formula.mod <- as.formula(formula.string)
+    if(family == "nb"){
+      mod.full <- glmer.nb(formula.mod, model_df)
+      print("negative binomial model chosen")
+    }else{
+      mod.full <- glmer(formula.mod, model_df, family = family)
+      print(paste0("non-linear ", family, " model chosen"))
+
+    }
+  }
+
+  
+    #print(plot(x = cat_df$preceding_yr_dry_duration, y = cat_df$drying.sqrt))
+    #summary(mod.full)
+  
+  
+  p.full <- p_value(mod.full) %>% mutate(sig = case_when(p <= 0.0001 ~ "****", 
+                                        p > 0.0001 & p <=0.001 ~ "***", 
+                                        p > 0.001 & p <= 0.01 ~ "**", 
+                                        p >= 0.01 & p <= 0.05 ~ "*", 
+                                        p > 0.05 ~ ""))
+  #exp(fixef(mod.full))
+  print("full model")
+  if(family == "gaussian"){
+    printCoefmat(coef(summary(mod.full)),digits=2)
+    print(p.full)
+  }else{
+  printCoefmat(coef(summary(mod.full)),digits=2)
+  }
+  return(mod.full)
+}
+
+get_interaction_plots <- function(response.var, dataset, family, outliers = F){
+  # Source - https://stackoverflow.com/a/49992012
+  # Posted by Marcus Ritt
+  # Retrieved 2026-04-07, License - CC BY-SA 3.0
+  
+  #  response.var = "algae_cpom_wet_wt"
+  #  dataset = 2013
+  #  family = "gaussian"
+  # # 
+  
+  model_df <- get_model_df(response.var = response.var, dataset = dataset)
+  
+  if(outliers == T){
+    Q1 <- quantile(model_df["algae_cpom_wet_wt"], 0.05, na.rm = TRUE)
+    Q3 <- quantile(model_df["algae_cpom_wet_wt"], 0.95, na.rm = TRUE)
+    model_df <- model_df %>% filter(!!sym(response.var) < Q3 + 1.5 * (Q3-Q1))
+    print("outliers removed")
+  }
+  
+  
+  mod.summarized = model_df %>% group_by(year_cat) %>% 
+    summarize(max.response =max(!!sym(response.var)))
+  hsd=HSD.test(aov(as.formula(paste0(response.var, "~ year_cat")),
+                   data=model_df), "year_cat", group=T)
+    #print(hsd)
+  mod.summarized <- left_join(mod.summarized,
+                              tibble::rownames_to_column(hsd$groups,"year_cat"), 
+                              by = "year_cat")
+    
+    print(ggplot(model_df,aes(x=year_cat,y=!!sym(response.var)))+
+      geom_boxplot()+
+      geom_text(data=mod.summarized,
+                aes(x=year_cat,y=0.05*max.response+max.response,label=groups),
+                vjust=0))
+    
+    if(dataset  == 2009){
+      cat_mod_list <- list(cat.mod.1 = 1, cat.mod.2 = 2, cat.mod.3 = 3)
+      cat_mod_vec <- c(1,2,3)
+    }
+    
+    if(dataset == 2013){
+      cat_mod_list <- list(cat.mod.1 = 1, cat.mod.2 = 2)
+      cat_mod_vec <- c(1,2)
+      print("only showing results from time 1-2")
+    }
+
+  #separate into categories 
+  #cat_mod_list <- list(cat.mod.1 = 1, cat.mod.2 = 2, cat.mod.3 = 3)
+  for(i in cat_mod_vec) {#unique(model_df$year_cat)
+    
+    #i = 1
+    cat_df <- model_df %>% dplyr::filter(year_cat_numeric == i|burn_debris == 0) #"0-2 
+    
+    #colnames(cat_df)[which(colnames(cat_df) == m.response_vars)] <- "response"
+    
+    # print(paste0("n outcome for ", i))
+    # 
+    # print(cat_df %>% group_by(burn_debris, year_cat) %>% 
+    #         summarise(n = length(response))) #
+    
+    if(family == "gaussian"){
+      cat.string <- paste(response.var, 
+                            "~ burn_debris*scale(discharge.log) +
+                            burn_debris*scale(drying.logit) + 
+                            (1|code) + (1|year)")
+      cat.mod <- as.formula(cat.string)
+      mod.sample <- glmer(cat.mod,cat_df, family = family)
+      
+    }else{
+      cat.string <- paste0(response.var,
+      "~burn_debris*scale(avg_daily_discharge_for_water_year_m3_s)+
+                           burn_debris*scale(preceding_yr_dry_duration)+
+                           (1|code)+(1|year)")
+      cat.mod <- as.formula(cat.string)
+    
+      if(family == "nb"){
+        mod.sample <- glmer.nb(cat.mod, cat_df)
+      
+      }else{
+        mod.sample <- glmer(cat.mod, cat_df, family = family)
+      }
+    }
+    
+    #print(plot(x = cat_df$preceding_yr_dry_duration, y = cat_df$drying.sqrt))
+    #print(summary(mod.sample))
+    print(paste0("model summary for time since burned category ", i))
+    #printCoefmat(coef(summary(mod.sample)),digits=2)
+    p.full <- p_value(mod.sample) %>% mutate(sig = case_when(p <= 0.0001 ~ "****", 
+                                        p > 0.0001 & p <=0.001 ~ "***", 
+                                        p > 0.001 & p <= 0.01 ~ "**", 
+                                        p >= 0.01 & p <= 0.05 ~ "*", 
+                                        p > 0.05 ~ ""))
+    if(family == "gaussian"){
+      #printCoefmat(coef(summary(mod.full)),digits=2)
+      print(p.full)
+    }else{
+      printCoefmat(coef(summary(mod.sample)),digits=2)
+    }
+    
+    
+    if(family == "gaussian") {
+      pred <- ggpredict(mod.sample,  
+                      terms = ~ discharge.log*burn_debris + 
+                      burn_debris*drying.logit, bias_correction = T) 
+    }else{
+       pred <- ggpredict(mod.sample,  
+                      terms = ~ avg_daily_discharge_for_water_year_m3_s*burn_debris + 
+                      burn_debris*preceding_yr_dry_duration, bias_correction = T)}
+    
+    print(plot(pred))
+    
+     cat_mod_list[[i]] <- mod.sample
+  }
+  return(cat_mod_list)
+}
+
+get_model_noInteraction <- function(response.var, dataset, family) {
+ 
+  model_df <- get_model_df(response.var = response.var, dataset = dataset)
+  
+  
+  if(family == "gaussian"){
+    formula.string <- paste(response.var, 
+                          "~ burn_debris + 
+                          scale(discharge.log) +
+                          scale(drying.logit) + 
+                          year_cat_numeric + 
+                          (1|code) + (1|year)")
+    formula.mod <- as.formula(formula.string)
+    mod.full <- glmer(formula.mod, model_df, family = family)
+    print("gaussian model chosen")
+    
+  }else{
+    formula.string <- paste(response.var, 
+                      "~burn_debris +
+                      scale(preceding_yr_dry_duration) +
+                      scale(avg_daily_discharge_for_water_year_m3_s) +
+                      year_cat_numeric +
+                      (1|code) + (1|year)")
+    formula.mod <- as.formula(formula.string)
+    
+    if(family == "nb"){
+      mod.full <- glmer.nb(formula.mod, model_df)
+      print("negative binomial model chosen")
+    }else{
+      mod.full <- glmer(formula.mod, model_df, family = family)
+      print(paste0("non-linear ", family, " model chosen"))
+
+    }
+  }
+  
+    #print(plot(x = cat_df$preceding_yr_dry_duration, y = cat_df$drying.sqrt))
+    #summary(mod.full)
+  
+  
+  p.full <- p_value(mod.full) %>% mutate(sig = case_when(p <= 0.0001 ~ "****", 
+                                        p > 0.0001 & p <=0.001 ~ "***", 
+                                        p > 0.001 & p <= 0.01 ~ "**", 
+                                        p >= 0.01 & p <= 0.05 ~ "*", 
+                                        p > 0.05 ~ ""))
+  print("full model")
+ if(family == "gaussian"){
+    printCoefmat(coef(summary(mod.full)),digits=2)
+    print(p.full)
+  }else{
+  printCoefmat(coef(summary(mod.full)),digits=2)
+  }
+  
+  return(mod.full)
+}
+
+
+## get alternate models based on intermittency 
+get_full_model_int <- function(response.var, dataset, family) {
+  
+  #response.var = "predator", dataset = 2009, family = poisson
+  # response.var = "total_inverts"
+  #  dataset = 2009
+  #  family = "poisson"
+
+  #get model df 
+  model_df <- get_model_df(response.var = response.var, dataset = dataset)
+  #colnames(model_df)
+  m.response_vars <- response.var
+  
+  print("full model: burn cat different?")
+  
+  #removing the scale to see if results change
+  
+  if(family == "gaussian"){
+    formula.string <- paste(m.response_vars, 
+                          "~ stream_inter_vs_per*scale(discharge.log) +
+                          stream_inter_vs_per*scale(drying.logit) + 
+                          stream_inter_vs_per*scale(yrs_since_burned) + 
+                          (1|code) + (1|year)")
+    formula.mod <- as.formula(formula.string)
+    mod.full_int <- glmer(formula.mod, model_df, family = family)
+    print("gaussian model chosen")
+  }else{
+     formula.string <- paste(m.response_vars, 
+                          "~ stream_inter_vs_per*scale(avg_daily_discharge_for_water_year_m3_s) +
+                          stream_inter_vs_per*scale(preceding_yr_dry_duration) + 
+                          stream_inter_vs_per*scale(yrs_since_burned) + 
+                          (1|code) + (1|year)")
+    formula.mod <- as.formula(formula.string)
+    if(family == "nb"){
+      mod.full_int <- glmer.nb(formula.mod, model_df)
+      print("negative binomial model chosen")
+    }else{
+      mod.full_int <- glmer(formula.mod, model_df, family = family)
+      print(paste0("non-linear ", family, " model chosen"))
+
+    }
+  }
+
+  
+    #print(plot(x = cat_df$preceding_yr_dry_duration, y = cat_df$drying.sqrt))
+    #summary(mod.full)
+  
+  
+    p.full <- p_value(mod.full_int) %>% mutate(sig = case_when(p <= 0.0001 ~ "****", 
+                                        p > 0.0001 & p <=0.001 ~ "***", 
+                                        p > 0.001 & p <= 0.01 ~ "**", 
+                                        p >= 0.01 & p <= 0.05 ~ "*", 
+                                        p > 0.05 ~ ""))
+  
+    print("comparision of burn_debris with int/per overall")
+    print("full model is mod.full_int")
+    #printCoefmat(coef(summary(mod.sample)),digits=2)
+    #print(AIC(mod.full, mod.full_int))
+    print(performance::compare_performance(mod.full, mod.full_int))
+}
+
+get_interaction_model_int <- function(response.var, dataset, family, outliers = F){
+  # Source - https://stackoverflow.com/a/49992012
+  # Posted by Marcus Ritt
+  # Retrieved 2026-04-07, License - CC BY-SA 3.0
+  
+   # response.var = "grazer"
+   # dataset = 2009
+   # family = "poisson"
+  
+  
+  model_df <- get_model_df(response.var = response.var, dataset = dataset)
+  
+  if(outliers == T){
+    Q1 <- quantile(model_df["algae_cpom_wet_wt"], 0.05, na.rm = TRUE)
+    Q3 <- quantile(model_df["algae_cpom_wet_wt"], 0.95, na.rm = TRUE)
+    model_df <- model_df %>% filter(!!sym(response.var) < Q3 + 1.5 * (Q3-Q1))
+    print("outliers removed")
+  }
+  
+  if(dataset  == 2009){
+      cat_mod_vec <- c(1,2,3)
+    }
+    
+    if(dataset == 2013){
+      cat_mod_vec <- c(1,2)
+      print("only showing results from time 1-2")
+    }
+
+  #separate into categories 
+  for(i in cat_mod_vec) {#unique(model_df$year_cat)
+    
+    cat_df <- model_df %>% dplyr::filter(year_cat_numeric == i|burn_debris == 0) #"0-2 
+    
+    
+    if(family == "gaussian"){
+      cat.string <- paste(response.var, 
+                            "~stream_inter_vs_per*scale(avg_daily_discharge_for_water_year_m3_s)+
+                           stream_inter_vs_per*scale(preceding_yr_dry_duration)+
+                           (1|code)+(1|year)")
+      cat.mod <- as.formula(cat.string)
+      mod.sample_int <- glmer(cat.mod, data = cat_df, family = family)
+      
+    }else{
+      cat.string <- paste0(response.var,
+      "~stream_inter_vs_per*scale(avg_daily_discharge_for_water_year_m3_s)+
+                           stream_inter_vs_per*scale(preceding_yr_dry_duration)+
+                           (1|code)+(1|year)")
+      cat.mod <- as.formula(cat.string)
+    
+      if(family == "nb"){
+        mod.sample_int <- glmer.nb(cat.mod, cat_df)
+      
+      }else{
+        mod.sample_int <- glmer(cat.mod, cat_df, family = family)
+      }
+    }
+    
+    print(paste0("comparision of burn_debris with int/per for time bin: ", i))
+    printCoefmat(coef(summary(mod.sample_int)),digits=2)
+   # print(AIC(burn.debris.mod.list[[i]], mod.sample_int))
+    burn.debris.mod <- burn.debris.mod.list[[i]]
+    print(performance::compare_performance(burn.debris.mod, mod.sample_int))
+
+
+  }
+}
+
+get_model_noInteraction_int <- function(response.var, dataset, family, 
+                                        mod.print = FALSE) {
+ 
+  model_df <- get_model_df(response.var = response.var, dataset = dataset)
+  
+  
+  if(family == "gaussian"){
+    formula.string <- paste(response.var, 
+                          "~ stream_inter_vs_per + 
+                          scale(discharge.log) +
+                          scale(drying.logit) + 
+                          year_cat_numeric + 
+                          (1|code) + (1|year)")
+    formula.mod <- as.formula(formula.string)
+    mod.full_int <- glmer(formula.mod, model_df, family = family)
+    print("gaussian model chosen")
+    
+  }else{
+    formula.string <- paste(response.var, 
+                      "~stream_inter_vs_per +
+                      scale(preceding_yr_dry_duration) +
+                      scale(avg_daily_discharge_for_water_year_m3_s) +
+                      year_cat_numeric +
+                      (1|code) + (1|year)")
+    formula.mod <- as.formula(formula.string)
+    
+    if(family == "nb"){
+      mod.full_int <- glmer.nb(formula.mod, model_df)
+      print("negative binomial model chosen")
+    }else{
+      mod.full_int <- glmer(formula.mod, model_df, family = family)
+      print(paste0("non-linear ", family, " model chosen"))
+
+    }
+  }
+  
+    #print(plot(x = cat_df$preceding_yr_dry_duration, y = cat_df$drying.sqrt))
+    #summary(mod.full)
+  
+  
+  p.full <- p_value(mod.full_int) %>% mutate(sig = case_when(p <= 0.0001 ~ "****",
+                                        p > 0.0001 & p <=0.001 ~ "***",
+                                        p > 0.001 & p <= 0.01 ~ "**",
+                                        p >= 0.01 & p <= 0.05 ~ "*",
+                                        p > 0.05 ~ ""))
+  if(mod.print == TRUE){
+    print("full model")
+   if(family == "gaussian"){
+      printCoefmat(coef(summary(mod.full_int)),digits=2)
+      print(p.full)
+    }else{
+    printCoefmat(coef(summary(mod.full_int)),digits=2)
+  }}
+
+  print("AIC comparison for non-interaction model:")
+ # print(AIC(mod.full, mod.full_int))
+  print(performance::compare_performance(burn.debris.mod.list, mod.full_int))
+
+}
+# print plots
+get_main_effect <- function(response.var, main_effect, dataset){
+  # response.var = "avg_sed_depth"
+  # main_effect = "burn_cat"
+  # dataset = 2009
+  
+  model_df <- get_model_df(response.var = response.var, dataset = dataset)
+  mod.summarized = model_df %>% group_by(!!sym(main_effect)) %>%
+    summarize(max.response = max(!!sym(response.var), na.rm = T))
+  hsd=HSD.test(aov(as.formula(paste0(response.var, "~", main_effect )),
+                   data=model_df), main_effect, group=T)
+    #print(hsd)
+  #mod.summarized$burn_debris <- as.character(mod.summarized$burn_debris)
+  mod.summarized <- left_join(mod.summarized,
+                              tibble::rownames_to_column(hsd$groups, main_effect))
+  print(ggplot()+ 
+          geom_boxplot(data = model_df,
+                       aes(x = as.factor(!!sym(main_effect)),
+                           y=!!sym(response.var))) +
+          geom_text(data=mod.summarized,
+                aes(x=as.factor(!!sym(main_effect)),y=0.05*max.response+max.response,label=groups),
+                vjust=0) + 
+    labs(x = main_effect))
+}
+
+```
+# Biotic Factors 
+
+These are options for main effect: burn_cat (char), burn_debris (numeric), avg_daily_discharge_for_water_year_m3_s, preceding_yr_dry_duration, yrs_since_burned, 
+stream_inter_vs_per, year_cat (char), year, code (site), discharge.log, drying.logit,              drying.log, year_cat_numeric (numeric)  
+
+## total inverts
+Updated results (10/23)
+- in the full model, there are interactions and there is a significant time effect in BRB, so we ran a binned model
+- in the binned model, total inverts > in 0-1.1 yrs than others 
+- in yrs 0 to 1.1, there is sig impact of each debris category, 
+and interaction effect of each on dry duration and q 
+(though not seen in the graphs, scale issue?)
+- in yrs 1-8, brb and bdf are diff from un; but no other sig interactions 
+- in yrs 8+, no differences 
+Only in time bin 3 did the model with intermittent streams perform better 
+```{r total, echo = T, warning=FALSE, message=FALSE}
+model_params(response.var = "total_inverts", dataset = 2009) #evidence of over-dispersion, so nb instead of poisson
+mod.full <- get_full_model(response.var = "total_inverts", dataset = 2009, family = "nb")
+burn.debris.mod.list <- get_interaction_plots(response.var = "total_inverts", dataset = 2009, family = "nb")  
+
+#get_full_model_int(response.var = "total_inverts", dataset = 2009, family = "nb")
+get_interaction_model_int(response.var = "total_inverts", dataset = 2009, family = "nb")  
+
+total <- get_model_df(response.var = "total_inverts", dataset = 2009)
+
+ggplot(data = total %>% filter(year_cat_numeric == "1"|burn_cat == "un")) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = total_inverts, color = preceding_yr_dry_duration)) + facet_grid(~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) + 
+  theme_bw()
+
+
+```
+
+## rarefied_richness
+- in full model, only bri different, so ran a main effect model 
+- only main effect of burn debris (un > brb & bdf), no time since fire 
+- the model with intermittency explained variation better and by a lot, there, 
+time since fire mattered 
+```{r rare, echo = T, warning=FALSE, message=FALSE}
+rm(burn.debris.mod.list)
+model_params(response.var = "rarefied_richness", dataset = 2009)
+get_full_model(response.var = "rarefied_richness", dataset = 2009, family = "gaussian")
+#no interactions & no impact of time since fire
+burn.debris.mod.list <- get_model_noInteraction(response.var = "rarefied_richness", dataset = 2009, family = "gaussian")
+# no main effect of time since fire 
+get_main_effect(response.var = "rarefied_richness", main_effect = "burn_debris", dataset = 2009)
+get_model_noInteraction_int(response.var = "rarefied_richness", dataset = 2009, family = "gaussian", mod.print = T)
+```
+
+## biotic_index
+ran model with no interactions (interactions not significant)
+- only burn debris significant, different biotic index: bdf/bri > un/bri
+- stream int vs per performed better with differences in year cat numeric 
+```{r bio, echo = T, warning=FALSE, message=FALSE}
+rm(burn.debris.mod.list)
+model_params(response.var = "biotic_index", dataset = 2009)
+
+get_full_model(response.var = "biotic_index", dataset = 2009, family = "gaussian")
+burn.debris.mod.list <- get_model_noInteraction(response.var = "biotic_index", dataset = 2009, family = "gaussian")
+get_model_noInteraction_int(response.var = "biotic_index", dataset = 2009, family = "gaussian", mod.print = T)
+
+#plot 
+get_main_effect(response.var = "biotic_index", main_effect = "burn_debris", dataset = 2009)
+
+```
+
+## thermal_index 
+- interaction between bdf & yrs since burned so ran interaction model 
+- time since burned cat 1 (nothing)
+- time since burned cat 2 (nothing)
+- time since burned cat 3 (nothing)
+- went back to no-interaction plot 
+- thermal index greatest in bdf > brb > bri > un
+- and years 0-8.9 are equal, with slight decline in 10+ (only sig. in intermittent model)
+
+- model warnings: model may suffer from singularity, so cannot compute random effect variances 
+```{r therm, echo = T, warning=FALSE, message=FALSE}
+rm(burn.debris.mod.list)
+model_params(response.var = "thermal_index", dataset = 2009)
+#get_full_model(response.var = "thermal_index", dataset = 2009, family = "gaussian")
+burn.debris.mod.list <- get_interaction_plots(response.var = "thermal_index", dataset = 2009, family = "gaussian")
+get_interaction_model_int(response.var = "thermal_index", dataset = 2009, family = "gaussian")
+
+#make supplemental plots 
+ggplot(data = get_model_df(response.var = "thermal_index", dataset = 2009)) + geom_boxplot(aes(x = year_cat, y = thermal_index, fill = stream_inter_vs_per))
+
+
+ggplot(data = get_model_df(response.var = "thermal_index", 
+                                 dataset = 2009) %>% 
+               filter(year_cat_numeric == 2|burn_cat == "un")) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = thermal_index, color = preceding_yr_dry_duration)) + 
+  facet_grid(~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) +
+  theme_bw()
+
+```
+
+## collector_filterer
+- no time since fire significance, but there are differences in burn debris & Q 
+- time 1: burn debris different (bdf/brb different than un)
+- time 2: bri has greater collector filterers as Q incr; bdf and brb diff than un/bri
+- time 3:  brb & bri diff that un; Q incr brb 
+
+- maybe should be negative binomial, model is rank deficient and had wonky R2s
+```{r colfil, echo = T, warning=FALSE, message=FALSE}
+rm(burn.debris.mod.list)
+model_params(response.var = "collector_filterer", dataset = 2009)
+
+#models 
+get_full_model(response.var = "collector_filterer", dataset = 2009, family = "nb")
+burn.debris.mod.list <- get_interaction_plots(response.var = "collector_filterer", dataset = 2009, family = "nb")
+#get_interaction_model_int(response.var = "collector_filterer", dataset = 2009, family = "nb")
+# not enough data to do an interaction comparison? 
+
+#plots
+get_main_effect(response.var =  "collector_filterer", main_effect = "burn_cat", dataset = 2009)
+cf <- get_model_df(response.var = "collector_filterer", dataset = 2009)
+(y <- ggplot(data = cf) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = scale(collector_filterer), color = preceding_yr_dry_duration)) + 
+  facet_grid(year_cat~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) +
+  theme_bw())
+
+```
+
+## grazer
+- literally everything is significant in full model  
+- in year 3: brb Q decreases grazers & is more intense when the prior year was very dry 
+             bri & un; Q incr grazers with similar prior year dry intensity 
+- in year 2: Q decreases grazers and brb > bdf ~>(un/bri)
+- in year 1: all cats sign; Q increases grazers in bri and decreases them in bdf; more intense when prior year in dry 
+```{r graz, echo = T, warning=FALSE, message=FALSE}
+rm(burn.debris.mod.list)
+model_params(response.var = "grazer", dataset = 2009)
+get_full_model(response.var = "grazer", dataset= 2009, family = "poisson") #settting family poisson here bc nb takes a long time 
+
+#model
+burn.debris.mod.list <- get_interaction_plots(response.var = "grazer", dataset = 2009, family = "nb")
+get_interaction_model_int(response.var = "grazer", dataset = 2009, family = "nb") # not enough data? 
+
+#plots
+get_main_effect(response.var = "grazer", main_effect = "burn_cat", dataset = 2009)
+g <- get_model_df(response.var = "grazer", dataset = 2009)
+(y <- ggplot(data = g) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = grazer, color = preceding_yr_dry_duration)) + 
+  facet_grid(year_cat~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) +
+  theme_bw())
+
+```
+
+## predator
+- many significant interactions in the main model 
+- year 1: it says there are a bunch of sig interactions, but I dont see them 
+- year 2: for bdf (nothing), for brb/un as Q incr so do predators, and less intense if the last year was dry, for bri as Q increases, predators decline with about the same intensity 
+- year 3: un if Q increases then so do predators (says there are prec yr dry duration effects, but I don't see them)
+- in all cases intermittency vs perrenial seem to fit the model better, but I think this is becasuse we are adding more dfs the model 
+```{r pred, echo = F, warning=FALSE, message=FALSE}
+rm(burn.debris.mod.list)
+model_params(response.var = "predator", dataset = 2009) #counts, but also normal?
+
+#model
+get_full_model(response.var = "predator",  dataset = 2009, family = "nb")
+burn.debris.mod.list <- get_interaction_plots(response.var = "predator", dataset = 2009, family = "nb")
+get_interaction_model_int(response.var = "predator", dataset = 2009, family = "nb") #cannot run interaction model with poission dist. 
+
+#plot 
+get_main_effect(response.var = "predator", dataset = 2009, main_effect = "burn_cat")
+get_main_effect(response.var = "predator", dataset = 2009, main_effect = "stream_inter_vs_per")
+
+p <- get_model_df(response.var = "predator", dataset = 2009)
+(y <- ggplot(data = p) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = predator, color = preceding_yr_dry_duration)) + 
+  facet_grid(year_cat~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) +
+  theme_bw())
+
+```
+
+## shredder
+- full model significant, so moved on to interaction plots 
+- Year 1: again the model is saying that there are differences in drying & Q, but they don't show up on the plot 
+- Year 2: as Q inreases, shredders decrease in brb
+- Year 3: as Q increases, shredders decrease in all burn cats
+- again, int model performs better but I wonder about how much that has to do with dfs 
+```{r shred, echo = F, warning=FALSE, message=FALSE}
+rm(burn.debris.mod.list)
+model_params(response.var = "shredder", dataset = 2009)
+
+#model 
+get_full_model(response.var = "shredder", dataset = 2009, family = "nb")
+burn.debris.mod.list <- get_interaction_plots(response.var = "shredder", dataset = 2009, family = "nb")
+
+#compare to intermittent 
+get_interaction_model_int(response.var = "shredder", dataset = 2009, family = "nb")
+
+#make plots for main effect 
+get_main_effect(response.var = "shredder", dataset = 2009, main_effect = "burn_cat")
+get_main_effect(response.var = "shredder", dataset = 2009, main_effect = "stream_inter_vs_per")
+
+(y <- ggplot(data = get_model_df(response.var = "shredder", dataset = 2009)) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = shredder, color = preceding_yr_dry_duration)) + 
+  facet_grid(year_cat~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) +
+  theme_bw())
+
+```
+
+## collector_gatherer
+- full model significant 
+- Year 1: very significant, but hard to tell from plot 
+- Year 2: Q increases collector gatherers & is more extreme when it is dry before 
+- Year 3: Q increaes col gath & is more extreme when it is dry before 
+- model with per vs int streams did not perform better, despite having differences between them  
+```{r collgat, echo = F, warning=FALSE, message=FALSE}
+rm(burn.debris.mod.list)
+model_params(response.var = "collector_gatherer", dataset = 2009)
+
+#model 
+get_full_model(response.var = "collector_gatherer", dataset = 2009, family = "nb")
+burn.debris.mod.list <-get_interaction_plots(response.var = "collector_gatherer", dataset = 2009, family = "nb")
+get_interaction_model_int(response.var = "collector_gatherer", dataset = 2009, family = "nb")
+
+#plots
+get_main_effect(response.var = "shredder", dataset = 2009, main_effect = "burn_cat")
+get_main_effect(response.var = "shredder", dataset = 2009, main_effect = "stream_inter_vs_per")
+
+#supplemental plot 
+cg <- get_model_df(response.var = "collector_gatherer", dataset = 2009)
+(y <- ggplot(data = cg) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = scale(collector_gatherer), color = preceding_yr_dry_duration)) + 
+  facet_grid(year_cat~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) +
+  theme_bw())
+```
+
+## evenness 
+- some interactions in full model 
+- Year 1: no interactions
+- Year 2: no interactions
+- Year 3: no interactions 
+- when you take years out of it, Q matters and burn debris sig. 
+- per vs int technically performs better 
+```{r even}
+rm(burn.debris.mod.list)
+model_params(response.var = "pielous_j", dataset = 2009)
+
+#model
+get_full_model(response.var = "pielous_j", dataset = 2009, family = "gaussian")
+get_interaction_plots(response.var = "pielous_j", dataset = 2009, family = "gaussian")
+burn.debris.mod.list <- get_model_noInteraction(response.var = "pielous_j", dataset = 2009, family = "gaussian")
+get_model_noInteraction_int(response.var = "pielous_j", dataset = 2009, family = "gaussian", mod.print = T) #now year cat numeric is signifcant, but not per. vs. int
+
+#plot
+get_main_effect(response.var = "pielous_j", dataset = 2009, main_effect = "burn_cat")
+get_main_effect(response.var = "pielous_j", dataset = 2009, main_effect = "stream_inter_vs_per")
+
+ggplot(data = get_model_df(response.var = "pielous_j", dataset = 2009) %>% filter(year_cat_numeric == 1|burn_cat == "un")) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = pielous_j, color = preceding_yr_dry_duration)) + 
+  facet_grid(~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) +
+  theme_bw()
+
+```
+
+# Abiotic Factors 
+Avg % canopy cover
+Avg max depth
+Avg sed. depth
+Temperature (oC)
+DO %
+Specific conductance
+Flow
+Leaf CPOM wet wt
+
+## sediment
+only burn debris3 has interaction with drying --> look at interaction model 
+in year cat, seems to be more in 1st year cat than last two, but the #s may have cut off 
+in year cat 1: burn debris bri > brb > un/bdf & in bri, q increase sed depth; in bdf, drying decreases sed depth 
+    year cat 2: nothing sig
+    year cat 3: nothing sig 
+    
+The int vs per stream model was better in all cases 
+```{r sediment}
+rm(burn.debris.mod.list)
+model_params(response.var = "avg_sed_depth", dataset = 2009)
+
+#model 
+get_full_model(response.var = "avg_sed_depth", dataset = 2009, family = "gaussian")
+burn.debris.mod.list <- get_interaction_plots(response.var = "avg_sed_depth", dataset = 2009, family = "gaussian")
+#get_model_noInteraction(response.var = "avg_sed_depth", dataset = 2009, family = "gaussian")
+get_interaction_model_int(response.var = "avg_sed_depth", dataset = 2009, family = "gaussian")
+
+#plots
+get_main_effect(response.var = "avg_sed_depth", main_effect = "burn_cat", dataset = 2009)
+get_main_effect(response.var = "avg_sed_depth", main_effect = "stream_inter_vs_per", dataset = 2009)
+
+ggplot(data = get_model_df(response.var = "avg_sed_depth", dataset = 2009) %>%
+         filter(year_cat_numeric == 2|burn_cat == "un")) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = avg_sed_depth, color = preceding_yr_dry_duration)) + 
+  facet_grid(~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) +
+  theme_bw()
+
+
+```
+## Avg % canopy cover 
+full model had sig interactions --> interaction model, but not yrs since burned 
+in year 1: burn debris significat; when the preceeding yr was dry, even lower % canopy in bdf
+in year 2: burn debris significat
+in year 3: only brb different from un; and there was an interaction with water, but hard to tell what it is 
+especially in brb 
+In all cases the int. vs. per. model was better with AIC 
+```{r canopy cover}
+rm(burn.debris.mod.list)
+model_params(response.var = "avg_percent_canopy_cover", dataset = 2009)
+
+#model 
+get_full_model(response.var = "avg_percent_canopy_cover", dataset = 2009, family = "gaussian")
+burn.debris.mod.list <- get_interaction_plots(response.var = "avg_percent_canopy_cover", dataset = 2009, family = "Gamma")
+#get_full_model_int(response.var = "avg_percent_canopy_cover", dataset = 2009, family = "Gamma") #the inter vs per model was better 
+get_interaction_model_int(response.var = "avg_percent_canopy_cover", dataset = 2009, family = "Gamma")
+
+get_main_effect(response.var = "avg_percent_canopy_cover", main_effect = "burn_cat", dataset = 2009)
+get_main_effect(response.var = "avg_percent_canopy_cover", main_effect = "stream_inter_vs_per", dataset = 2009)
+
+ggplot(data = get_model_df(response.var = "avg_percent_canopy_cover", dataset = 2013)) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = avg_percent_canopy_cover, color = preceding_yr_dry_duration)) + 
+  facet_grid(year_cat~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) +
+  theme_bw()
+
+```
+
+## Avg max depth 
+bri & bdf diff from un; yrs since burned sig; bdf has interaction with yrs since burned 
+in year 1: bdf different 
+in year 2: bdf max depth increases with increasing prior year q 
+in year 3: nothing 
+but there is strong association with int. vs. per. 
+```{r max depth}
+rm(burn.debris.mod.list)
+model_params(response.var = "avg_max_depth", dataset = 2009)
+
+get_full_model(response.var = "avg_max_depth", dataset = 2009, family = "gaussian")
+burn.debris.mod.list <- get_interaction_plots(response.var = "avg_max_depth", dataset = 2009, family = "gaussian")
+#get_full_model_int(response.var = "avg_max_depth", dataset = 2009, family = "gaussian")
+get_interaction_model_int(response.var = "avg_max_depth", dataset = 2009, family = "gaussian")
+
+#plots
+get_main_effect("avg_max_depth", "burn_cat", dataset = 2009)
+ggplot(data = get_model_df("avg_max_depth", dataset = 2009)) + geom_point(aes(x = avg_max_depth, y = avg_daily_discharge_for_water_year_m3_s, color = burn_cat))
+get_main_effect("avg_max_depth", "stream_inter_vs_per", dataset = 2009)
+
+ggplot(data = get_model_df(response.var = "avg_max_depth", dataset = 2009) %>%
+         filter(year_cat_numeric == 2|burn_cat == "un")) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = avg_max_depth, color = preceding_yr_dry_duration)) + 
+  facet_grid(~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) +
+  theme_bw()
+
+```
+
+## Temperature 
+no sig. temperature effects init --> ran model with no interactions & there is difference in burn_cat, but not time since fire 
+bdf & brb > bri & un 
+& greater temperatures in 1 (int) vs 0 (per) streams 
+
+int vs per performs better 
+
+```{r temperature}
+#invert_clean$temperature_o_c
+rm(burn.debris.mod.list)
+model_params(response.var = "temperature_o_c", dataset = 2009)
+
+#models
+get_full_model(response.var = "temperature_o_c", dataset = 2009, family = "gaussian")
+burn.debris.mod.list <- get_model_noInteraction(response.var = "temperature_o_c", dataset = 2009, family = "gaussian")
+#get_full_model_int(response.var = "temperature_o_c", dataset = 2009, family = "gaussian")
+get_model_noInteraction_int(response.var = "temperature_o_c", dataset = 2009, family = "gaussian")
+
+#plot
+get_main_effect("temperature_o_c", "burn_cat", dataset = 2009)
+get_main_effect("temperature_o_c", "stream_inter_vs_per", dataset = 2009)
+```
+
+## DO%
+unsure what the distribution is here?
+- full model nothing sig; only difference in bdf overall; no time difference
+- stream int vs per model performed better, despite no difference in do (%) 
+```{r do}
+## what to do with bimodel 
+#invert_clean$do_percent
+rm(burn.debris.mod.list)
+model_params(response.var = "do_percent", dataset = 2009)
+
+get_full_model(response.var = "do_percent", dataset = 2009, family = "gaussian")
+burn.debris.mod.list <- get_model_noInteraction(response.var = "do_percent", dataset = 2009, family = "gaussian")
+get_model_noInteraction_int(response.var = "do_percent", dataset = 2009, family = "gaussian")
+
+#plots
+get_main_effect("do_percent", "burn_cat", dataset = 2009)
+get_main_effect("do_percent", "stream_inter_vs_per", dataset = 2009)
+
+```
+
+## Specific Conductance 
+- everything is sig in full model --> interaction model 
+- but no difference overall in time since fire 
+- year 1: burn debris different; and as q increases cond also incr; effect is more strong in bdf/bri when prior year is wet 
+- year 2: bur debris different; q incr cond. in un/bri but decreases cond in brb/bdf; this is stronger in wet prior years 
+- year 3: burn debris no longer different; but q still increases cond in un/bri but no brb; stronger in wet years 
+
+stream intermittency model wins out, despite there being no differences in int. vs. per. 
+```{r specCond, warning=FALSE, message = F}
+#invert_clean$specific_conductance
+rm(burn.debris.mod.list)
+model_params(response.var = "specific_conductance", dataset = 2009)
+
+#model
+get_full_model(response.var = "specific_conductance", dataset = 2009, family = "gaussian")
+burn.debris.mod.list <- get_interaction_plots(response.var = "specific_conductance", dataset = 2009, family = "gaussian")
+#get_full_model_int(response.var = "specific_conductance", dataset = 2009, family = "gaussian") #int. vs per. barely winds out 
+get_interaction_model_int(response.var = "specific_conductance", dataset = 2009, family = "gaussian")
+
+#plots
+get_main_effect("specific_conductance", "burn_cat", dataset = 2009)
+get_main_effect("specific_conductance", "stream_inter_vs_per", dataset = 2009)
+
+ggplot(data = get_model_df(response.var = "specific_conductance", dataset = 2009)) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = specific_conductance, color = preceding_yr_dry_duration)) + 
+  facet_grid(year_cat~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) +
+  theme_bw()
+
+```
+
+## Algae
+- everything very significant 
+- year 1: burn debris diff; and as q incr so does alage, strongest in dry prior years 
+- year 2: burn derbis diff; and as q incr so does algae - no int w prior dry year 
+- year 3: no longer diff, but in bri, q incr algae in brb; stronger in dry prior years in brb/bri
+- int vs. per slightly wins out 
+```{r algae, warning=FALSE, message=F}
+#invert_clean$algae_cpom_wet_wt
+
+#only enough data to do time-step 1 and 2 
+
+rm(burn.debris.mod.list)
+model_params(response.var = "algae_cpom_wet_wt", dataset = 2013)
+
+#models
+get_full_model(response.var = "algae_cpom_wet_wt", dataset = 2013, family = "poisson") #using possion here because negative binomial did not converge 
+burn.debris.mod.list <- get_interaction_plots(response.var = "algae_cpom_wet_wt", dataset = 2013, family = "nb", outliers = T)
+#get_full_model_int(response.var = "algae_cpom_wet_wt", dataset = 2013, family = "gaussian")
+#get_interaction_model_int(response.var = "algae_cpom_wet_wt", dataset = 2013, family = "nb")
+
+
+get_main_effect("algae_cpom_wet_wt", "burn_cat", dataset = 2013)
+get_main_effect("algae_cpom_wet_wt", "stream_inter_vs_per", dataset = 2013)
+
+ggplot(data = get_model_df(response.var = "algae_cpom_wet_wt", dataset = 2013)) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = algae_cpom_wet_wt, color = preceding_yr_dry_duration)) + 
+  facet_grid(year_cat~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) +
+  theme_bw()
+
+```
+
+## Leaf CPOM
+- full model has many interactions, and yrs since burned is significant 
+- y1: bdf different, main effect of Q and dry sig; bdf * q = dry (can't tell from plots), Q decrease?
+- y2: burn debris; bri q +dry; brb dry; bdf q (Q incr, more extreme when dry), Q incr on interactin plots, but not from data 
+- y3: bri/brb q = Dry (q incr, more extrme when dry)
+
+
+```{r leaf, warning=FALSE, message=F}
+rm(burn.debris.mod.list)
+model_params(response.var = "leaf_cpom_wet_wt", dataset = 2013)
+
+#models
+get_full_model(response.var = "leaf_cpom_wet_wt", dataset = 2013, family = "poisson")
+burn.debris.mod.list <- get_interaction_plots(response.var = "leaf_cpom_wet_wt", dataset = 2013, family = "poisson")
+get_interaction_model_int(response.var = "leaf_cpom_wet_wt", dataset = 2013, family = "poisson")
+
+ggplot(data = get_model_df(response.var = "leaf_cpom_wet_wt", dataset = 2013)) + geom_point(aes(x = avg_daily_discharge_for_water_year_m3_s, y = leaf_cpom_wet_wt, color = preceding_yr_dry_duration)) + 
+  facet_grid(year_cat~burn_cat) + labs(x = "avg Q", color = "dry") + 
+  scale_x_continuous(n.breaks = 3) + guides(x = guide_axis(angle = 45)) +
+  theme_bw()
+```
+
