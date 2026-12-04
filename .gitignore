@@ -10,3 +10,7 @@
 !categorical_output_v2.md
 !emm.Rmd
 !emm.md
+!emm_files/
+!emm_files/*
+!categorical_output_v2_files
+!categorical_output_v2_files/*
