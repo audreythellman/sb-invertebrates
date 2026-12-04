@@ -2,7 +2,7 @@
 title: "emm_comparisons"
 author: "Audrey Thellman"
 date: "`r Sys.Date()`"
-output: html_document
+output: github_document
 editor_options: 
   chunk_output_type: console
 ---
@@ -11,19 +11,21 @@ editor_options:
 knitr::opts_chunk$set(echo = TRUE)
 ```
 
-```{r packages}
+```{r packages, message=FALSE, warning=FALSE}
 library(readxl)
 library(tidyverse)
 library(DHARMa)
 library(glmmTMB)
 library(emmeans)
 library(lme4)
+library(knitr)
+library(kableExtra)
 
 
 ```
 
 
-```{r data}
+```{r data, warning = F, message = F}
 ## view the data 
 sheet_names <- gsub(" ", "_", excel_sheets("data/final fire dryad spreadsheets.xlsx"))
 
@@ -32,7 +34,6 @@ alldata <- lapply(1:10, function(num) {
 })
 
 names(alldata) <- sheet_names
-sheet_names 
 uni_2009 <- alldata[["Stream_variables_Uni_9-23"]]
 uni_2013 <- alldata[['Stream_variables_Uni_13-23']] #cpom and algae and more inverts
 uni_2013$`Yrs burn debris` <- as.numeric(uni_2013$`Yrs burn debris`)
@@ -40,8 +41,6 @@ uni_readme <- alldata['README_Stream_variablesUni_9-23']
 
 uni_2009$dataset <- 2009
 uni_2013$dataset <- 2013
-
-colnames(uni_2013)
 
 ## data from bart difiore 
 
@@ -96,32 +95,34 @@ df <- invert.yrs %>%
 df$year_cat_numeric <- relevel(as.factor(df$year_cat_numeric), ref = 3) #8+ years is reference 
 
 m1 <- glmer(value ~ burn_debris*category + scale(discharge) + scale(preceding_yr_dry_duration) + (1|code) + (1|year), df, family = "poisson")
-summary(m1)
-model_checks <- DHARMa::simulateResiduals(m1)
-plot(model_checks)
+# summary(m1)
+# model_checks <- DHARMa::simulateResiduals(m1)
+# plot(model_checks)
 
 m2 <- glmmTMB::glmmTMB(value ~ burn_debris*category + burn_debris*scale(discharge) + burn_debris*scale(preceding_yr_dry_duration) + (1|code) + (1|year), df, family = nbinom2(link = "log"))
-summary(m2)
-model_checks <- DHARMa::simulateResiduals(m2, re.form = NULL)
-plot(model_checks)
-testResiduals(model_checks)
-
+#summary(m2)
+# model_checks <- DHARMa::simulateResiduals(m2, re.form = NULL)
+# plot(model_checks)
+# testResiduals(model_checks)
 
 m3 <- glmmTMB(value ~ burn_debris*category + scale(discharge) + scale(preceding_yr_dry_duration) + (1|code) + (1|year), df, family = nbinom1(link = "log"))
-summary(m3)
-model_checks <- DHARMa::simulateResiduals(m3)
-plot(model_checks)
-testResiduals(model_checks)
+# summary(m3)
+# model_checks <- DHARMa::simulateResiduals(m3)
+# plot(model_checks)
+# testResiduals(model_checks)
 
 
 #trout|category 
 m.emm <- emmeans::emmeans (m2,  ~ burn_debris|category)
 summary(m.emm, type = "response", infer = T)
 confint(m.emm)
-#adjust = "bonferroni"
+
 df.emm<- emmeans::contrast(m.emm, "pairwise", type = "response", infer = T, adjust = "bonferroni") %>%
   broom::tidy(conf.int = T) %>%
   mutate(p.fct = ifelse(adj.p.value >=0.05, "NS", "significant"))
+
+options(width = 1000)
+print(df.emm) 
 
 # df.emm$category.1 <- stringr::word(df.emm$contrast, -1)
 # df.emm$category.2 <- stringr::word(df.emm$contrast, 2)
@@ -147,6 +148,7 @@ emm.plot.1 <- function(r1, r2, title) {
   labs(x = element_blank(), y = paste0("Log ratio\n(" ,title,")"))+
   theme_bw()
   return(p1)}
+
 
 b1 <- emm.plot.1(r1 = "burn_debris0", r2 = "burn_debris1", "BRI / UN")
 b2 <- emm.plot.1(r1 = "burn_debris0", r2 = "burn_debris2", "BRB / UN")
@@ -186,9 +188,9 @@ df <- invert.yrs %>%
 df$year_cat_numeric <- relevel(as.factor(df$year_cat_numeric), ref = 3) #8+ years is reference 
 
 m1 <- lmer(value ~ burn_debris*category + burn_debris*scale(discharge) + burn_debris*scale(preceding_yr_dry_duration) + (1|code) + (1|year), df)
-summary(m1)
-model_checks <- DHARMa::simulateResiduals(m1)
-plot(model_checks)
+# summary(m1)
+# model_checks <- DHARMa::simulateResiduals(m1)
+# plot(model_checks)
 
 #trout|category 
 m.emm <- emmeans::emmeans (m1,  ~ burn_debris|category)
@@ -199,6 +201,9 @@ df.emm<- emmeans::contrast(m.emm, "pairwise", type = "response", infer = T,
                            adjust = "bonferroni") %>%
   broom::tidy(conf.int = T) %>%
   mutate(p.fct = ifelse(adj.p.value >=0.05, "NS", "significant"))
+
+options(width = 1000)
+print(df.emm)  
 
 df.emm$response.1 <- stringr::word(df.emm$contrast, 1)
 df.emm$response.2 <- stringr::word(df.emm$contrast, 3)
@@ -288,9 +293,9 @@ df <- invert.yrs %>%
 df$year_cat_numeric <- relevel(as.factor(df$year_cat_numeric), ref = 3) #8+ years is reference 
 
 m1 <- lmer(scale_value ~ burn_debris*category + burn_debris*scale(discharge) + burn_debris*scale(preceding_yr_dry_duration) + (1|code) + (1|year), df)
-summary(m1)
-model_checks <- DHARMa::simulateResiduals(m1)
-plot(model_checks)
+# summary(m1)
+# model_checks <- DHARMa::simulateResiduals(m1)
+# plot(model_checks)
 
 #trout|category 
 m.emm <- emmeans::emmeans(m1,  ~ burn_debris|category)
@@ -300,6 +305,9 @@ confint(m.emm)
 df.emm<- emmeans::contrast(m.emm, "pairwise", type = "response", infer = T) %>%
   broom::tidy(conf.int = T) %>%
   mutate(p.fct = ifelse(adj.p.value >=0.05, "NS", "significant"))
+
+options(width = 1000)
+print(df.emm) 
 
 df.emm$response.1 <- stringr::word(df.emm$contrast, 1)
 df.emm$response.2 <- stringr::word(df.emm$contrast, 3)
@@ -327,7 +335,7 @@ b3a <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris3", "UN / BDF")
 b4a <- emm.plot.2(r1 = "burn_debris1", r2 = "burn_debris2", "BRI / BRB")
 b5a <- emm.plot.2(r1 = "burn_debris1", r2 = "burn_debris3", "BRI / BDF")
 b6a <- emm.plot.2(r1 = "burn_debris2", r2 = "burn_debris3", "BRB / BDF")
-cowplot::plot_grid(b1a, b2a, b3a,b4a, b5a,b6a,   nrow = 2, align = "h", labels = "AUTO")
+#cowplot::plot_grid(b1a, b2a, b3a,b4a, b5a,b6a,   nrow = 2, align = "h", labels = "AUTO")
 
 
 #for abotic second (not normal) - actually running a normal model for these as well 
@@ -353,15 +361,15 @@ df <- invert.yrs %>%
 df$year_cat_numeric <- relevel(as.factor(df$year_cat_numeric), ref = 3) #8+ years is reference 
 
 m1b <- lmer(scale_value ~ burn_debris*category + burn_debris*scale(discharge) + burn_debris*scale(preceding_yr_dry_duration) + (1|code) + (1|year), df)
-summary(m1)
-model_checks <- DHARMa::simulateResiduals(m1b)
-plot(model_checks)
+# summary(m1b)
+# model_checks <- DHARMa::simulateResiduals(m1b)
+# plot(model_checks)
 
 
 m2b <- glmmTMB::glmmTMB(value ~ burn_debris*category + burn_debris*scale(discharge) + burn_debris*scale(preceding_yr_dry_duration) + (1|code) + (1|year), df, family = nbinom2(link = "log"))
-summary(m2b)
-model_checks <- DHARMa::simulateResiduals(m1b)
-plot(model_checks)
+# summary(m2b)
+# model_checks <- DHARMa::simulateResiduals(m2b)
+# plot(model_checks)
 
 AIC(m1b, m2b)
 
@@ -374,6 +382,9 @@ df.emm<- emmeans::contrast(m.emm, "pairwise", type = "response", infer = T) %>%
   broom::tidy(conf.int = T) %>%
   mutate(p.fct = ifelse(adj.p.value >=0.05, "NS", "significant"))
 
+options(width = 1000)
+print(df.emm)  
+
 df.emm$response.1 <- stringr::word(df.emm$contrast, 1)
 df.emm$response.2 <- stringr::word(df.emm$contrast, 3)
 
@@ -383,7 +394,7 @@ b3b <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris3", "UN / BDF")
 b4b <- emm.plot.2(r1 = "burn_debris1", r2 = "burn_debris2", "BRI / BRB")
 b5b <- emm.plot.2(r1 = "burn_debris1", r2 = "burn_debris3", "BRI / BDF")
 b6b <- emm.plot.2(r1 = "burn_debris2", r2 = "burn_debris3", "BRB / BDF")
-cowplot::plot_grid(b1b, b2b, b3b,b4b, b5b,b6b,   nrow = 2, align = "h", labels = "AUTO")
+#cowplot::plot_grid(b1b, b2b, b3b,b4b, b5b,b6b,   nrow = 2, align = "h", labels = "AUTO")
 
 a <- cowplot::plot_grid(b1a+labs(y = element_blank()), b1b, nrow =2, ncol = 1, align = "v")
 b <- cowplot::plot_grid(b2a+labs(y = element_blank()), b2b, nrow =2, ncol = 1, align = "v")
@@ -396,7 +407,10 @@ cowplot::plot_grid(a, b, c,d, e,f,   nrow = 2, align = "h", labels = "AUTO")
 #ggsave("nov_docs/abiotic_glmm_contrasts_v2.png", width = 8, height = 6, units = "in", dpi = 300)
 ```
 
-## Can I do this by year? 
+## Do this by year for each of the variables 
+Applied a negative binomial distribution for: 
+- counts
+- algae and leaf CPOM 
 
 ```{r by year not normal}
 # need to transform the x axis so that it is bdf/un 
@@ -404,7 +418,6 @@ cowplot::plot_grid(a, b, c,d, e,f,   nrow = 2, align = "h", labels = "AUTO")
 
 #this is for a non-normal model! 
 cowplots_by_year <- function(y) {
-y = 1
 
   # m1x1 <- lmer(value ~ burn_debris*category + 
   #                            scale(discharge) + 
@@ -431,21 +444,25 @@ y = 1
   #AIC(m1x1, m1x2) #performed checks and the second model is better
   
   #trout|category 
-  m.emm <- emmeans::emmeans (m1x2,  ~ burn_debris|category)
+  m.emm <- emmeans::emmeans(m1x2,  ~ burn_debris|category)
   summary(m.emm, type = "response", infer = T)
   confint(m.emm)
   #adjust = "bonferroni"
-  df.emm.new<- emmeans::contrast(m.emm, "pairwise", infer = T) %>% #type = "response", (to get estimate instead of response ratio)
+  df.emm.new<- emmeans::contrast(m.emm, "pairwise", infer = T, adjust = "bonferroni") %>% #type = "response", (to get estimate instead of response ratio)
     broom::tidy(conf.int = T) %>%
     mutate(p.fct = ifelse(adj.p.value >=0.05, "NS", "significant"))
   
+options(width = 1000)
+print(df.emm.new)  
+
+
   df.emm.new$response.1 <- stringr::word(df.emm.new$contrast, 1)
   df.emm.new$response.2 <- stringr::word(df.emm.new$contrast, 3)
 
   emm.plot.3 <- function(r1, r2, title) {
-    r1 = "burn_debris0"
-    r2 = "burn_debris3"
-    title = "unburned / burned, debris flow"
+    # r1 = "burn_debris0"
+    # r2 = "burn_debris3"
+    #title = "unburned / burned, debris flow"
 
     p1 <- ggplot(data = df.emm.new %>% dplyr::filter(response.1 == r1,  
                                  response.2 == r2), 
@@ -490,6 +507,9 @@ df <- invert.yrs %>%
   pivot_longer(total_inverts:collector_gatherer) %>%
   mutate(category = as.factor(name), 
          burn_debris = as.factor(burn_debris)) #un = ref 
+```
+
+```{r by year not normal plots, warning=F, fig.width=18, fig.height=6, dpi=300}
 
 y1 <- cowplots_by_year(1)
 y2 <- cowplots_by_year(2)
@@ -498,6 +518,10 @@ y3 <- cowplots_by_year(3)
 #count data 
 cowplot::plot_grid(y1, y2, y3, nrow = 3, align = "hv")
 #ggsave("nov_docs/counts_year_glmm_contrasts_v3.png", width = 24, height = 6, units = "in", dpi = 300)
+
+```
+
+```{r by year not normal 2}
 
 #algae + leaf cpom data 
 traits.2 <- c("leaf_cpom_wet_wt", "algae_cpom_wet_wt")
@@ -518,6 +542,9 @@ df <- invert.yrs %>%
   mutate(scale_value = scale(value)) %>%
   ungroup()
 df$year_cat_numeric <- relevel(as.factor(df$year_cat_numeric), ref = 3) #8+ years is reference 
+```
+
+```{r by year not normal plots 2, warning=F, fig.width=18, fig.height=6, dpi=300}
 
 y1 <- cowplots_by_year(1)
 y2 <- cowplots_by_year(2)
@@ -529,8 +556,11 @@ cowplot::plot_grid(y1, y2, y3, nrow = 3, align = "hv")
 
 
 ```
+Applied a gaussian distribtution for: 
+- indices 
+- most abiotic factors 
 
-```{r by year normal}
+```{r by year normal df 1}
 #indices are normally distributed 
 t.predictors <- c("code", "year","burn_debris", "avg_daily_discharge_for_water_year_m3_s", "preceding_yr_dry_duration", "year_cat_numeric")
 traits <- c("pielous_j","rarefied_richness", "biotic_index", "thermal_index")
@@ -556,6 +586,9 @@ df <- invert.yrs %>%
 
 df$year_cat_numeric <- relevel(as.factor(df$year_cat_numeric), ref = 3) #8+ years is reference 
 
+```
+
+```{r by year normal plots 1, warning=F, fig.width=18, fig.height=6, dpi=300}
 cowplots_by_year_2 <- function(y) {
 #y = 1
 
@@ -593,6 +626,9 @@ cowplots_by_year_2 <- function(y) {
     broom::tidy(conf.int = T) %>%
     mutate(p.fct = ifelse(adj.p.value >=0.05, "NS", "significant"))
   
+  options(width = 1000)
+  print(df.emm.new)  
+
   df.emm.new$response.1 <- stringr::word(df.emm.new$contrast, 1)
   df.emm.new$response.2 <- stringr::word(df.emm.new$contrast, 3)
 
@@ -633,6 +669,9 @@ y3 <- cowplots_by_year_2(3)
 #index
 cowplot::plot_grid(y1, y2, y3, nrow = 3, align = "hv")
 #ggsave("nov_docs/index_year_glmm_contrasts_v3.png", width = 24, height = 6, units = "in", dpi = 300)
+```
+
+```{r by year normal df abiotic}
 
 #now do abiotic 
 traits.1 <- c("avg_max_depth","avg_sed_depth", "do_percent", "conductivity", "temperature_o_c", "avg_percent_canopy_cover")
@@ -660,7 +699,9 @@ df <- invert.yrs %>%
   mutate(scale_value = scale(value)) %>%
   ungroup()
 df$year_cat_numeric <- relevel(as.factor(df$year_cat_numeric), ref = 3) #8+ years is reference 
+```
 
+```{r by year normal plots abiotic, warning=F, fig.width=18, fig.height=6, dpi=300}
 y1 <- cowplots_by_year_2(1)
 y2 <- cowplots_by_year_2(2)
 y3 <- cowplots_by_year_2(3)
@@ -670,7 +711,7 @@ cowplot::plot_grid(y1, y2, y3, nrow = 3, align = "hv")
 #ggsave("nov_docs/abiotic_2009_year_glmm_contrasts_v3.png", width = 24, height = 6, units = "in", dpi = 300)
 ```
 
-```{pontential different contrasts}
+```{pontential different contrasts, include = F}
 
 
 # traits <- c( "total_inverts", "collector_filterer", "grazer", "predator", "shredder", "collector_gatherer")
@@ -734,7 +775,7 @@ cowplot::plot_grid(y1, y2, y3, nrow = 3, align = "hv")
 
 
 
-```{r dump}
+```{r dump, include = F}
 
 #tried to do a model with time since burn, but there were not enough data 
 # df.emm$category.1 <- stringr::word(df.emm$contrast, -2)

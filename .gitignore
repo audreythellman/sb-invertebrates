@@ -5,9 +5,8 @@
 !.gitignore
 
 #and not: 
-!data/
-!data/*
 !categorical_output_v2.Rmd
 !categorical_output_v2.html
 !categorical_output_v2.md
 !emm.Rmd
+!emm.md
