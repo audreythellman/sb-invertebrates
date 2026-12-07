@@ -71,6 +71,9 @@ invert.yrs <-
 
 ## emmeans comparison 
 Emmeans comparison for total inverts, collector filterer grazer, predator, shredder, and collector gatherer 
+
+- note: x axis was log() transformed 
+- x-intercept set to 0 
 ```{r emm}
 
 traits <- c( "total_inverts", "collector_filterer", "grazer", "predator", "shredder", "collector_gatherer")
@@ -139,12 +142,12 @@ emm.plot.1 <- function(r1, r2, title) {
                                          response.2 == r2  
                                        #  match == 1
                                          ), 
-         aes(x = category, y = ratio))+ #forcats::fct_reorder(category, ratio)
-  geom_linerange(aes(ymin = conf.low, ymax = conf.high))+
+         aes(x = category, y = -log(ratio)))+ #forcats::fct_reorder(category, ratio)
+  geom_linerange(aes(ymin = -log(conf.low), ymax = -log(conf.high)))+
   geom_point(aes(fill = p.fct), pch = 21, size = 2, show.legend = F)+
   scale_fill_manual(values = c("white", "black"))+
   coord_flip()+
-  geom_hline(yintercept = 1, linetype = 4)+
+  geom_hline(yintercept = 0, linetype = 4)+
   labs(x = element_blank(), y = paste0("Log ratio\n(" ,title,")"))+
   theme_bw()
   return(p1)}
@@ -165,6 +168,9 @@ cowplot::plot_grid(b1, b2, b3,b4, b5,b6,   nrow = 2, align = "h", labels = "AUTO
 
 ## index 
 for evennes, richness, biotic index, thermal index 
+
+- reversed axis
+- x intercept set to 0 
 ```{r emm indicies}
 traits <- c("pielous_j","rarefied_richness", "biotic_index", "thermal_index")
 
@@ -216,22 +222,22 @@ emm.plot.2 <- function(r1, r2, title) {
   # title = "unburned / burned, debris flow"
   p1 <- ggplot(data = df.emm %>% dplyr::filter(response.1 == r1, 
                                          response.2 == r2), 
-         aes(x = category, y = estimate))+ #forcats::fct_reorder(category, ratio)
-  geom_linerange(aes(ymin = conf.low, ymax = conf.high))+
+         aes(x = category, y = -estimate))+ #forcats::fct_reorder(category, ratio)
+  geom_linerange(aes(ymin = -conf.low, ymax = -conf.high))+
   geom_point(aes(fill = p.fct), pch = 21, size = 2, show.legend = F)+
   scale_fill_manual(values = c("white", "black"))+
   coord_flip()+
-  geom_hline(yintercept = 1, linetype = 4)+
+  geom_hline(yintercept = 0, linetype = 4)+
   labs(x = element_blank(), y = paste0("Log ratio\n(" ,title,")"))+
   theme_bw()
   return(p1)}
 
-b1 <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris1", "UN / BRI")
-b2 <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris2", "UN / BRB")
-b3 <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris3", "UN / BDF")
-b4 <- emm.plot.2(r1 = "burn_debris1", r2 = "burn_debris2", "BRI / BRB")
-b5 <- emm.plot.2(r1 = "burn_debris1", r2 = "burn_debris3", "BRI / BDF")
-b6 <- emm.plot.2(r1 = "burn_debris2", r2 = "burn_debris3", "BRB / BDF")
+b1 <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris1", "BRI/UN ")
+b2 <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris2", "BRB/UN ")
+b3 <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris3", "BDF/UN ")
+b4 <- emm.plot.2(r1 = "burn_debris1", r2 = "burn_debris2", "BRB/BRI")
+b5 <- emm.plot.2(r1 = "burn_debris1", r2 = "burn_debris3", "BDF/BRI")
+b6 <- emm.plot.2(r1 = "burn_debris2", r2 = "burn_debris3", "BDF/BRB")
 
 cowplot::plot_grid(b1, b2, b3,b4, b5,b6,   nrow = 2, align = "h", labels = "AUTO")
 #ggsave("index_glmm_contrasts_v2.png", width = 8, height = 5, units = "in", dpi = 300)
@@ -240,13 +246,16 @@ cowplot::plot_grid(b1, b2, b3,b4, b5,b6,   nrow = 2, align = "h", labels = "AUTO
 ```
 ## abotic factors 
 for avg max depth, avg sed depth, do percent, conductivity, etc. 
+
+- reversed axes
+- x intercept is 0 
+- ran leaf cpom and percent canopy cover and algae cpom as linear model 
+
 ```{r emm abiotic}
 #need to individually scale values within their own categories 
-
-
 #separated traits into three categories according to the data types and distributions 
-
 #"conductivity", temporarily remove conductivity 
+
 traits <- c("avg_max_depth","avg_sed_depth", "do_percent","conductivity", "temperature_o_c")
 
 traits.2 <- c("leaf_cpom_wet_wt", "algae_cpom_wet_wt", "avg_percent_canopy_cover")
@@ -292,7 +301,8 @@ df <- invert.yrs %>%
 
 df$year_cat_numeric <- relevel(as.factor(df$year_cat_numeric), ref = 3) #8+ years is reference 
 
-m1 <- lmer(scale_value ~ burn_debris*category + burn_debris*scale(discharge) + burn_debris*scale(preceding_yr_dry_duration) + (1|code) + (1|year), df)
+m1 <- lmer(scale_value ~ burn_debris*category + burn_debris*scale(discharge) + 
+             burn_debris*scale(preceding_yr_dry_duration) + (1|code) + (1|year), df)
 # summary(m1)
 # model_checks <- DHARMa::simulateResiduals(m1)
 # plot(model_checks)
@@ -312,29 +322,12 @@ print(df.emm)
 df.emm$response.1 <- stringr::word(df.emm$contrast, 1)
 df.emm$response.2 <- stringr::word(df.emm$contrast, 3)
 
-#make plot for gaussian distribution 
-emm.plot.2 <- function(r1, r2, title) {
-  # r1 = "burn_debris0"
-  # r2 = "burn_debris3"
-  # title = "unburned / burned, debris flow"
-  p1 <- ggplot(data = df.emm %>% dplyr::filter(response.1 == r1, 
-                                         response.2 == r2), 
-         aes(x = category, y = estimate))+ #forcats::fct_reorder(category, ratio)
-  geom_linerange(aes(ymin = conf.low, ymax = conf.high))+
-  geom_point(aes(fill = p.fct), pch = 21, size = 2, show.legend = F)+
-  scale_fill_manual(values = c("white", "black"))+
-  coord_flip()+
-  geom_hline(yintercept = 0, linetype = 4)+
-  labs(x = element_blank(), y = paste0("Log ratio\n(" ,title,")"))+
-  theme_bw()
-  return(p1)}
-
-b1a <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris1", "UN / BRI")
-b2a <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris2", "UN / BRB")
-b3a <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris3", "UN / BDF")
-b4a <- emm.plot.2(r1 = "burn_debris1", r2 = "burn_debris2", "BRI / BRB")
-b5a <- emm.plot.2(r1 = "burn_debris1", r2 = "burn_debris3", "BRI / BDF")
-b6a <- emm.plot.2(r1 = "burn_debris2", r2 = "burn_debris3", "BRB / BDF")
+b1a <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris1", "BRI/UN ")
+b2a <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris2", "BRB/UN ")
+b3a <- emm.plot.2(r1 = "burn_debris0", r2 = "burn_debris3", "BDF/UN ")
+b4a <- emm.plot.2(r1 = "burn_debris1", r2 = "burn_debris2", "BRB/BRI")
+b5a <- emm.plot.2(r1 = "burn_debris1", r2 = "burn_debris3", "BDF/BRI")
+b6a <- emm.plot.2(r1 = "burn_debris2", r2 = "burn_debris3", "BDF/BRB")
 #cowplot::plot_grid(b1a, b2a, b3a,b4a, b5a,b6a,   nrow = 2, align = "h", labels = "AUTO")
 
 
@@ -377,6 +370,7 @@ AIC(m1b, m2b)
 m.emm <- emmeans::emmeans (m1b,  ~ burn_debris|category)
 summary(m.emm, type = "response", infer = T)
 confint(m.emm)
+
 #adjust = "bonferroni"
 df.emm<- emmeans::contrast(m.emm, "pairwise", type = "response", infer = T) %>%
   broom::tidy(conf.int = T) %>%
@@ -408,9 +402,12 @@ cowplot::plot_grid(a, b, c,d, e,f,   nrow = 2, align = "h", labels = "AUTO")
 ```
 
 ## Do this by year for each of the variables 
+
 Applied a negative binomial distribution for: 
+
 - counts
 - algae and leaf CPOM 
+- did not put type = reponse, to keep estimate centered on 0 
 
 ```{r by year not normal}
 # need to transform the x axis so that it is bdf/un 
@@ -448,13 +445,13 @@ cowplots_by_year <- function(y) {
   summary(m.emm, type = "response", infer = T)
   confint(m.emm)
   #adjust = "bonferroni"
-  df.emm.new<- emmeans::contrast(m.emm, "pairwise", infer = T, adjust = "bonferroni") %>% #type = "response", (to get estimate instead of response ratio)
+  df.emm.new<- emmeans::contrast(m.emm, "pairwise", infer = T, adjust = "bonferroni") %>% 
+    #type = "response", (to get estimate instead of response ratio)
     broom::tidy(conf.int = T) %>%
     mutate(p.fct = ifelse(adj.p.value >=0.05, "NS", "significant"))
   
-options(width = 1000)
-print(df.emm.new)  
-
+  options(width = 1000)
+  print(df.emm.new)  
 
   df.emm.new$response.1 <- stringr::word(df.emm.new$contrast, 1)
   df.emm.new$response.2 <- stringr::word(df.emm.new$contrast, 3)
